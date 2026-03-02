@@ -11,9 +11,11 @@ const authMiddleware = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!decoded || !decoded.exp) return res.status(401).json({ message: 'Token expired' });
     req.user = decoded;
     next();
   } catch (error) {
+    if (error && error.name === 'TokenExpiredError') return res.status(401).json({ message: 'Token expired' });
     res.status(401).json({ message: 'Invalid token' });
   }
 };
@@ -58,12 +60,14 @@ router.post('/', authMiddleware, async (req, res) => {
       userId: req.user.userId,
       amount: parseFloat(amount),
       type,
-      category: categoryId,
-      date: transactionDate,
-      notes,
+      categoryId: categoryId,
+      datetime: transactionDate,
+      note: notes || '',
     });
     await transaction.save();
-    res.status(201).json(transaction);
+    const saved = await Transaction.findById(transaction._id).populate('categoryId', 'name icon');
+    const sObj = saved.toObject();
+    res.status(201).json({ ...sObj, category: sObj.categoryId || null, date: sObj.datetime, notes: sObj.note || '' });
   } catch (error) {
     console.error('Server error:', error);
     res.status(500).json({ message: 'Server error: ' + error.message });
@@ -73,9 +77,100 @@ router.post('/', authMiddleware, async (req, res) => {
 router.get('/', authMiddleware, async (req, res) => {
   try {
     const transactions = await Transaction.find({ userId: req.user.userId })
-      .populate('category', 'name icon');
-    res.json(transactions);
+      .populate('categoryId', 'name icon');
+    const mapped = transactions.map(t => {
+      const obj = t.toObject();
+      return { ...obj, category: obj.categoryId || null, date: obj.datetime, notes: obj.note || '' };
+    });
+    res.json(mapped);
   } catch (error) {
+    res.status(500).json({ message: 'Server error: ' + error.message });
+  }
+});
+
+// Update transaction
+router.put('/:id', authMiddleware, async (req, res) => {
+  const { amount, type, category, date, notes } = req.body;
+  try {
+    const transaction = await Transaction.findOne({ 
+      _id: req.params.id, 
+      userId: req.user.userId 
+    });
+
+    if (!transaction) {
+      return res.status(404).json({ message: 'Transaction not found' });
+    }
+
+    if (amount !== undefined) {
+      if (isNaN(parseFloat(amount)) || parseFloat(amount) <= 0) {
+        return res.status(400).json({ message: 'Amount must be a positive number' });
+      }
+      transaction.amount = parseFloat(amount);
+    }
+
+    if (type !== undefined) {
+      if (!['income', 'expense'].includes(type)) {
+        return res.status(400).json({ message: 'Type must be either income or expense' });
+      }
+      transaction.type = type;
+    }
+
+    if (category !== undefined) {
+      let categoryId;
+      if (mongoose.Types.ObjectId.isValid(category)) {
+        categoryId = new mongoose.Types.ObjectId(category);
+      } else {
+        const foundCategory = await Category.findOne({ name: category, userId: req.user.userId });
+        if (!foundCategory) {
+          return res.status(400).json({ message: 'Category not found' });
+        }
+        categoryId = foundCategory._id;
+      }
+      transaction.categoryId = categoryId;
+    }
+
+    if (date !== undefined) {
+      let transactionDate;
+      if (date.includes('T')) {
+        transactionDate = new Date(date);
+      } else {
+        transactionDate = new Date(`${date}T00:00:00.000+07:00`);
+      }
+      if (isNaN(transactionDate.getTime())) {
+        return res.status(400).json({ message: `Invalid date format: ${date}` });
+      }
+      transaction.datetime = transactionDate;
+    }
+
+    if (notes !== undefined) {
+      transaction.note = notes;
+    }
+
+    await transaction.save();
+    const updatedTransaction = await Transaction.findById(transaction._id).populate('categoryId', 'name icon');
+    const uobj = updatedTransaction.toObject();
+    res.json({ ...uobj, category: uobj.categoryId || null, date: uobj.datetime, notes: uobj.note || '' });
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({ message: 'Server error: ' + error.message });
+  }
+});
+
+// Delete transaction
+router.delete('/:id', authMiddleware, async (req, res) => {
+  try {
+    const transaction = await Transaction.findOneAndDelete({ 
+      _id: req.params.id, 
+      userId: req.user.userId 
+    });
+
+    if (!transaction) {
+      return res.status(404).json({ message: 'Transaction not found' });
+    }
+
+    res.json({ message: 'Transaction deleted successfully' });
+  } catch (error) {
+    console.error('Server error:', error);
     res.status(500).json({ message: 'Server error: ' + error.message });
   }
 });
