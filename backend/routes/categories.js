@@ -10,9 +10,11 @@ const authMiddleware = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!decoded || !decoded.exp) return res.status(401).json({ message: 'Token expired' });
     req.user = decoded;
     next();
   } catch (error) {
+    if (error && error.name === 'TokenExpiredError') return res.status(401).json({ message: 'Token expired' });
     res.status(401).json({ message: 'Invalid token' });
   }
 };
@@ -20,35 +22,7 @@ const authMiddleware = (req, res, next) => {
 // Get categories for user
 router.get('/', authMiddleware, async (req, res) => {
   try {
-    const defaultCategories = [
-      { name: 'เงินเดือน', icon: '💰', type: 'income' },
-      { name: 'ยอดขาย', icon: '📈', type: 'income' },
-      { name: 'โบนัส', icon: '🎁', type: 'income' },
-      { name: 'เงินดอกเบี้ย', icon: '🏦', type: 'income' },
-      { name: 'ของขวัญ', icon: '🎁', type: 'income' },
-      { name: 'เงินฝาก', icon: '🏦', type: 'income' },
-      { name: 'อาหาร', icon: '🍽️', type: 'expense' },
-      { name: 'ขนม', icon: '🍩', type: 'expense' },
-      { name: 'ของใช้จำเป็น', icon: '🧴', type: 'expense' },
-      { name: 'ค่าเดินทาง', icon: '🚗', type: 'expense' },
-      { name: 'ที่อยู่อาศัย', icon: '🏠', type: 'expense' },
-      { name: 'บันเทิง', icon: '🎬', type: 'expense' },
-      { name: 'ช้อปปิ้ง', icon: '🛒', type: 'expense' },
-      { name: 'สุขภาพ', icon: '🏥', type: 'expense' },
-      { name: 'การศึกษา', icon: '📚', type: 'expense' },
-    ];
-
     const existingCategories = await Category.find({ userId: req.user.userId });
-    if (existingCategories.length === 0) {
-      for (const cat of defaultCategories) {
-        await Category.findOneAndUpdate(
-          { name: cat.name, userId: req.user.userId, type: cat.type },
-          { name: cat.name, icon: cat.icon, type: cat.type, userId: req.user.userId },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
-      }
-    }
-
     const categories = await Category.find({ userId: req.user.userId });
     res.json(categories);
   } catch (error) {
@@ -93,7 +67,9 @@ router.delete('/:categoryId', authMiddleware, async (req, res) => {
       return res.status(403).json({ message: 'คุณไม่มีสิทธิ์ลบหมวดหมู่นี้' });
     }
 
-    await Category.deleteOne({ _id: categoryId });
+    if ((category.name || '').trim() === 'อื่นๆ') {
+      return res.status(400).json({ message: 'ไม่สามารถลบหมวด "อื่นๆ" ได้' });
+    }
 
     let otherCategory = await Category.findOne({ name: 'อื่นๆ', type: category.type, userId: req.user.userId });
     if (!otherCategory) {
@@ -106,15 +82,15 @@ router.delete('/:categoryId', authMiddleware, async (req, res) => {
       await otherCategory.save();
     }
 
-    const relatedTransactions = await Transaction.find({ category: category._id, userId: req.user.userId });
-    if (relatedTransactions.length > 0) {
-      await Transaction.updateMany(
-        { category: category._id, userId: req.user.userId },
-        { category: otherCategory._id }
-      );
-    }
+    // Re-assign related transactions to "อื่นๆ" before deleting the category
+    await Transaction.updateMany(
+      { categoryId: category._id, userId: req.user.userId },
+      { categoryId: otherCategory._id }
+    );
 
-    res.json({ message: 'ลบหมวดหมู่เรียบร้อย' });
+    await Category.deleteOne({ _id: categoryId });
+
+    res.json({ message: 'ลบหมวดหมู่เรียบร้อย', deletedId: categoryId, reassignedTo: otherCategory._id });
   } catch (error) {
     console.error("Delete category error:", error);
     res.status(500).json({ message: 'Server error: ' + error.message });

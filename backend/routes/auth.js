@@ -15,9 +15,11 @@ const authMiddleware = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!decoded || !decoded.exp) return res.status(401).json({ message: 'Token expired' });
     req.user = decoded;
     next();
   } catch (error) {
+    if (error && error.name === 'TokenExpiredError') return res.status(401).json({ message: 'Token expired' });
     res.status(401).json({ message: 'Invalid token' });
   }
 };
@@ -48,7 +50,11 @@ router.post('/register', async (req, res) => {
     const user = new User({ email, password: hashedPassword, name: name || '' });
     await user.save();
 
-    const token = jwt.sign({ userId: user._id, role: user.role }, process.env.JWT_SECRET);
+    const token = jwt.sign(
+      { userId: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    );
     res.status(201).json({ token, user: { email, name: user.name, role: user.role } });
   } catch (error) {
     console.error('Registration error:', error);
@@ -77,7 +83,11 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'ข้อมูลไม่ถูกต้อง' });
     }
 
-    const token = jwt.sign({ userId: user._id, role: user.role }, process.env.JWT_SECRET);
+    const token = jwt.sign(
+      { userId: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    );
     res.json({ token, user: { email, name: user.name, role: user.role } });
   } catch (error) {
     console.error('Login error:', error);
@@ -94,7 +104,11 @@ router.get('/me', authMiddleware, async (req, res) => {
       console.log('User not found for ID:', req.user.userId);
       return res.status(404).json({ message: 'User not found' });
     }
-    res.json(user);
+    res.json({
+      name: user.name,
+      email: user.email,
+      profilePic: user.profilePic || ''
+    });
   } catch (error) {
     console.error('Profile fetch error:', error);
     res.status(500).json({ message: 'Server error' });
@@ -111,7 +125,7 @@ router.put('/me', authMiddleware, async (req, res) => {
     if (name !== undefined) user.name = name;
 
     await user.save();
-    res.json({ name: user.name, email: user.email });
+    res.json({ name: user.name, email: user.email, profilePic: user.profilePic || '' });
   } catch (error) {
     console.error('Profile update error:', error);
     res.status(500).json({ message: 'Server error' });
@@ -168,7 +182,7 @@ const mailOptions = {
       <!-- Header -->
       <div style="background-color: #6BE2E4; padding: 30px; text-align: center;">
         <img src="cid:savei_logo" alt="SAVEi Logo" width="100" style="margin-bottom: 10px;" />
-        <h2 style="color: #004E53; margin: 0;">ยินดีต้อนรับสู่ <b>Balanz.ia</b> 👋</h2>
+        <h2 style="color: #004E53; margin: 0;">ยินดีต้อนรับสู่ <b>Balanz.ia</b></h2>
         <p style="color: #004E53; margin: 5px 0 0;">จัดการการเงินของคุณได้อย่างง่ายดายและมีประสิทธิภาพ</p>
       </div>
 
